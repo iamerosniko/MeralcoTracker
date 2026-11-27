@@ -1,20 +1,21 @@
-# Development
+# Meralco Tracker
 
-Your new bare-bones project includes minimal organization with a single `main.rs` file and a few assets.
+A daily meter log for the browser and Android. You set the Meralco cutoff day and the last bill’s reading, then save the meter whenever you look at it. Each save keeps the timestamp, the kWh since the previous reading, and how many people were home. Wrong numbers can be corrected. The log lives in a SQLite file.
 
+The browser and the phone do not share one database. `dx serve` writes `meralco.db` in this folder. The Android app writes its own file in the app’s private storage.
+
+## Browser
+
+```bash
+dx serve --web
 ```
-project/
-├─ assets/ # Any assets that are used by the app should be placed here
-├─ src/
-│  ├─ main.rs # main.rs is the entry point to your application and currently contains all components for the app
-├─ Cargo.toml # The Cargo.toml file defines the dependencies and feature flags for your project
-```
 
-### Serving Your App
+Open the URL the dev server prints. Readings survive a refresh in `meralco.db`.
 
-This project is set up as a standalone Android app. Start the Pixel 9 Pro emulator (or plug in a device), then run:
+## Android
+
+Install the Android SDK and NDK, start an emulator or plug in a device, then:
 
 ```bash
 dx serve --android
 ```
-

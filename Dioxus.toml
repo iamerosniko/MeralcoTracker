@@ -1,27 +1,17 @@
 [application]
-name = "App"
+name = "Meralco Tracker"
 
 [bundle]
-identifier = "com.example.app"
+identifier = "com.meralcotracker.app"
 
 [android]
 
 [web.app]
+title = "Meralco Tracker"
 
-# HTML title tag content
-title = "app"
-
-# include `assets` in web platform
 [web.resource]
-
-# Additional CSS style files
 style = []
-
-# Additional JavaScript files
 script = []
 
 [web.resource.dev]
-
-# Javascript code file
-# serve: [dev-server] only
 script = []

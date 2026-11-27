@@ -3,12 +3,24 @@ name = "app"
 version = "0.1.0"
 authors = ["Eros Niko Cas Alvarez <iamerosniko@yahoo.com>"]
 edition = "2021"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+description = "Daily Meralco meter log for the browser and Android"
 
 [dependencies]
-dioxus = { version = "0.7.1", features = [] }
+dioxus = { version = "0.7.1" }
+serde = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "wasmbind"] }
+
+[dependencies.rusqlite]
+version = "0.37"
+features = ["bundled"]
+optional = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
 
 [features]
-default = ["mobile"]
-mobile = ["dioxus/mobile"]
+default = ["web"]
+web = ["dioxus/web", "dioxus/fullstack"]
+mobile = ["dioxus/mobile", "dep:rusqlite"]
+server = ["dioxus/server", "dioxus/fullstack", "dep:rusqlite"]
