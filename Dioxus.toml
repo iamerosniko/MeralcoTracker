@@ -15,3 +15,9 @@ script = []
 
 [web.resource.dev]
 script = []
+
+[bundle.android]
+jks_file = "signing/meralco-release.jks"
+jks_password = "wUCOLLvBOpGH4sDF5kiKomHC"
+key_alias = "meralco"
+key_password = "wUCOLLvBOpGH4sDF5kiKomHC"

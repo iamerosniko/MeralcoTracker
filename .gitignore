@@ -3,3 +3,5 @@
 meralco.db
 meralco.db-wal
 meralco.db-shm
+/signing/
+/dist/
