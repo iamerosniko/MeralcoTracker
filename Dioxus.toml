@@ -1,8 +1,10 @@
 [application]
 name = "Meralco Tracker"
+android_main_activity = "android/MainActivity.kt"
 
 [bundle]
 identifier = "com.meralcotracker.app"
+icon = ["icons/icon.png"]
 
 [android]
 

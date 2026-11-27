@@ -373,27 +373,86 @@ pub fn period_containing(cutoff_day: u8, today: NaiveDate) -> (NaiveDate, NaiveD
 
 pub fn summarize(settings: &Settings, readings: &[Reading], today: NaiveDate) -> PeriodSummary {
     let (start, end, next_cutoff) = period_containing(settings.cutoff_day, today);
-    let mut anchor = settings.baseline_kwh;
-    let mut in_period = Vec::new();
-    for reading in readings {
-        let day = local_date(reading.recorded_at);
-        if day < start {
-            anchor = reading.meter_kwh;
-        } else if day <= end {
-            in_period.push(reading);
-        }
-    }
-    let latest_kwh = in_period.last().map(|reading| reading.meter_kwh);
-    let total_kwh = latest_kwh.map(|value| value - anchor).unwrap_or(0.0);
+    let (anchor_kwh, latest_kwh, total_kwh, in_period) =
+        window_from_rows(&rows(settings, readings), settings.baseline_kwh, start, end);
     PeriodSummary {
         start,
         end,
         next_cutoff,
-        anchor_kwh: anchor,
+        anchor_kwh,
         latest_kwh,
         total_kwh,
         readings_in_period: in_period.len(),
     }
+}
+
+/// One cutoff window. The current window is always included, even at 0 kWh.
+/// Older windows appear only when a reading was saved in them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeriodReport {
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    pub next_cutoff: NaiveDate,
+    pub anchor_kwh: f64,
+    pub latest_kwh: Option<f64>,
+    pub total_kwh: f64,
+    pub current: bool,
+    pub rows: Vec<ReadingRow>,
+}
+
+pub fn reports(settings: &Settings, readings: &[Reading], today: NaiveDate) -> Vec<PeriodReport> {
+    let all = rows(settings, readings);
+    let current = period_containing(settings.cutoff_day, today);
+    let mut windows = Vec::new();
+    for row in &all {
+        let day = local_date(row.reading.recorded_at);
+        let window = period_containing(settings.cutoff_day, day);
+        if windows.last() != Some(&window) {
+            windows.push(window);
+        }
+    }
+    if !windows.contains(&current) {
+        windows.push(current);
+    }
+    windows.sort_by(|left, right| right.0.cmp(&left.0));
+    windows
+        .into_iter()
+        .map(|(start, end, next_cutoff)| {
+            let (anchor_kwh, latest_kwh, total_kwh, rows) =
+                window_from_rows(&all, settings.baseline_kwh, start, end);
+            PeriodReport {
+                start,
+                end,
+                next_cutoff,
+                anchor_kwh,
+                latest_kwh,
+                total_kwh,
+                current: start == current.0,
+                rows,
+            }
+        })
+        .collect()
+}
+
+fn window_from_rows(
+    all: &[ReadingRow],
+    baseline_kwh: f64,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> (f64, Option<f64>, f64, Vec<ReadingRow>) {
+    let mut anchor = baseline_kwh;
+    let mut in_period = Vec::new();
+    for row in all {
+        let day = local_date(row.reading.recorded_at);
+        if day < start {
+            anchor = row.reading.meter_kwh;
+        } else if day <= end {
+            in_period.push(row.clone());
+        }
+    }
+    let latest = in_period.last().map(|row| row.reading.meter_kwh);
+    let total = latest.map(|value| value - anchor).unwrap_or(0.0);
+    (anchor, latest, total, in_period)
 }
 
 pub fn format_kwh(value: f64) -> String {
@@ -430,6 +489,14 @@ pub fn format_input_kwh(value: f64) -> String {
 
 pub fn format_day(date: NaiveDate) -> String {
     date.format("%b %-d, %Y").to_string()
+}
+
+pub fn format_span(start: NaiveDate, end: NaiveDate) -> String {
+    if start.year() == end.year() {
+        format!("{} – {}", start.format("%b %-d"), format_day(end))
+    } else {
+        format!("{} – {}", format_day(start), format_day(end))
+    }
 }
 
 pub fn format_saved(ms: i64) -> String {
@@ -676,6 +743,40 @@ mod tests {
         assert_eq!(start, date(2025, 2, 28));
         assert_eq!(end, date(2025, 3, 30));
         assert_eq!(next, date(2025, 3, 31));
+    }
+
+    #[test]
+    fn a_new_cutoff_starts_at_zero_and_keeps_the_saved_month() {
+        let settings = Settings {
+            cutoff_day: 21,
+            baseline_kwh: 12763.0,
+            baseline_on: "2026-11-20".into(),
+            updated_at: 0,
+        };
+        let readings = vec![
+            reading(1, 12777.0, 1, local_noon(2026, 11, 21)),
+            reading(2, 12799.0, 1, local_noon(2026, 11, 23)),
+            reading(3, 12859.0, 1, local_noon(2026, 11, 27)),
+        ];
+
+        let during = reports(&settings, &readings, date(2026, 11, 27));
+        assert_eq!(during.len(), 1);
+        assert!(during[0].current);
+        assert_eq!(during[0].total_kwh, 96.0);
+        assert_eq!(during[0].rows.len(), 3);
+
+        let after = reports(&settings, &readings, date(2026, 12, 21));
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].start, date(2026, 12, 21));
+        assert!(after[0].current);
+        assert_eq!(after[0].total_kwh, 0.0);
+        assert!(after[0].rows.is_empty());
+        assert_eq!(after[0].anchor_kwh, 12859.0);
+        assert_eq!(after[1].start, date(2026, 11, 21));
+        assert!(!after[1].current);
+        assert_eq!(after[1].total_kwh, 96.0);
+        assert_eq!(after[1].latest_kwh, Some(12859.0));
+        assert_eq!(after[1].rows.len(), 3);
     }
 
     #[test]

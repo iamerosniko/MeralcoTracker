@@ -3,8 +3,9 @@ use dioxus::prelude::*;
 use crate::api;
 use crate::model::{
     anchor_day, average_per_day, day_span, entered_label, format_day, format_input_kwh, format_kwh,
-    format_saved, gap_label, local_date, next_meter_on_day, parse_cutoff, parse_meter,
-    parse_people, period_containing, previous_meter_on_day, reading_span_days, summarize, today,
+    format_saved, format_span, gap_label, local_date, next_meter_on_day, parse_cutoff, parse_meter,
+    parse_people, period_containing, previous_meter_on_day, reading_span_days, reports, summarize,
+    today,
     validate_reading_day, ReadingEdit, ReadingInput, SettingsInput,
 };
 
@@ -12,6 +13,7 @@ use crate::model::{
 enum Tab {
     Log,
     History,
+    Report,
     Setup,
 }
 
@@ -37,6 +39,9 @@ struct AppCtx {
     baseline_input: Signal<String>,
     baseline_on_input: Signal<String>,
     setup_seeded: Signal<bool>,
+    dark: Signal<bool>,
+    theme_ready: Signal<bool>,
+    report_on: Signal<Option<String>>,
     loader: Resource<std::result::Result<crate::model::Snapshot, String>>,
 }
 
@@ -57,9 +62,45 @@ pub fn Shell() -> Element {
         baseline_input: use_signal(String::new),
         baseline_on_input: use_signal(String::new),
         setup_seeded: use_signal(|| false),
+        dark: use_signal(|| false),
+        theme_ready: use_signal(|| false),
+        report_on: use_signal(|| None),
         loader: use_resource(|| async { api::load_snapshot().await }),
     };
     use_context_provider(|| ctx);
+
+    use_effect(move || {
+        let mut dark = ctx.dark;
+        let mut theme_ready = ctx.theme_ready;
+        spawn(async move {
+            let stored = document::eval(r#"return localStorage.getItem("meralco-dark") === "1";"#)
+                .await
+                .ok()
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            dark.set(stored);
+            theme_ready.set(true);
+        });
+    });
+
+    use_effect(move || {
+        let enabled = ctx.dark.cloned();
+        let ready = ctx.theme_ready.cloned();
+        let on = if enabled { "true" } else { "false" };
+        let color = if enabled { "#1c1712" } else { "#f6f1e8" };
+        let store = if ready {
+            let flag = if enabled { "1" } else { "0" };
+            format!(r#"localStorage.setItem("meralco-dark", "{flag}");"#)
+        } else {
+            String::new()
+        };
+        let _ = document::eval(&format!(
+            r#"document.documentElement.classList.toggle("dark", {on});
+               {store}
+               const meta = document.querySelector('meta[name="theme-color"]');
+               if (meta) meta.setAttribute("content", "{color}");"#
+        ));
+    });
 
     use_effect(move || {
         let mut ctx = ctx;
@@ -114,7 +155,7 @@ pub fn Shell() -> Element {
     let failed = ctx.load_error.cloned();
 
     rsx! {
-        div { class: "app",
+        div { class: if ctx.dark.cloned() { "app dark" } else { "app" },
             Header {}
             main {
                 if let Some(err) = failed {
@@ -145,6 +186,7 @@ pub fn Shell() -> Element {
                     match ctx.tab.cloned() {
                         Tab::Log => rsx! { LogPanel {} },
                         Tab::History => rsx! { HistoryPanel {} },
+                        Tab::Report => rsx! { ReportPanel {} },
                         Tab::Setup => rsx! { SetupPanel {} },
                     }
                 }
@@ -158,6 +200,8 @@ pub fn Shell() -> Element {
 
 #[component]
 fn Header() -> Element {
+    let ctx = use_context::<AppCtx>();
+    let dark = ctx.dark.cloned();
     rsx! {
         header { class: "top",
             div { class: "brand",
@@ -174,6 +218,17 @@ fn Header() -> Element {
                     p { class: "eyebrow", "Household meter" }
                     h1 { "Meralco Tracker" }
                 }
+            }
+            button {
+                class: "theme",
+                r#type: "button",
+                aria_pressed: if dark { "true" } else { "false" },
+                onclick: move |_| {
+                    let mut ctx = ctx;
+                    ctx.dark.set(!ctx.dark.cloned());
+                },
+                "Dark"
+                span { class: if dark { "switch on" } else { "switch" }, aria_hidden: "true" }
             }
         }
     }
@@ -207,6 +262,12 @@ fn Nav() -> Element {
                 class: if ctx.tab.cloned() == Tab::History { "tab active" } else { "tab" },
                 onclick: move |_| open_tab(ctx, Tab::History),
                 "History"
+            }
+            button {
+                r#type: "button",
+                class: if ctx.tab.cloned() == Tab::Report { "tab active" } else { "tab" },
+                onclick: move |_| open_tab(ctx, Tab::Report),
+                "Report"
             }
             button {
                 r#type: "button",
@@ -515,6 +576,125 @@ fn HistoryPanel() -> Element {
                         }
                         if let Some(updated) = row.reading.updated_at {
                             p { class: "hint edited", "Corrected {format_saved(updated)}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ReportPanel() -> Element {
+    let ctx = use_context::<AppCtx>();
+    let Some(snap) = ctx.data.cloned() else {
+        return rsx! {};
+    };
+    let Some(settings) = snap.settings.clone() else {
+        return rsx! {
+            p { class: "empty", "Set the cutoff and previous billing reading first." }
+        };
+    };
+    let periods = reports(&settings, &snap.readings, today());
+    let picked = ctx.report_on.cloned();
+    let selected = periods
+        .iter()
+        .find(|period| Some(period.start.to_string()) == picked)
+        .cloned()
+        .unwrap_or_else(|| periods[0].clone());
+    let detail = if selected.rows.is_empty() {
+        "This cutoff starts at 0 kWh. It fills in as you log the meter. Months you already saved stay in this list.".to_string()
+    } else if selected.current {
+        format!(
+            "Opened at {} kWh. Latest reading {} kWh.",
+            format_kwh(selected.anchor_kwh),
+            format_kwh(selected.latest_kwh.unwrap_or(selected.anchor_kwh))
+        )
+    } else {
+        format!(
+            "Opened at {} kWh and closed at {} kWh.",
+            format_kwh(selected.anchor_kwh),
+            format_kwh(selected.latest_kwh.unwrap_or(selected.anchor_kwh))
+        )
+    };
+    let rows: Vec<_> = selected.rows.iter().rev().cloned().collect();
+
+    rsx! {
+        section { class: "period",
+            p { class: "eyebrow",
+                if selected.current { "This month" } else { "Saved month" }
+            }
+            h2 { "{format_span(selected.start, selected.end)}" }
+            p { class: "period-total",
+                span { class: "figure", "{format_kwh(selected.total_kwh)}" }
+                span {
+                    if selected.current { " kWh so far" } else { " kWh" }
+                }
+            }
+            p { class: "meta", "{detail}" }
+        }
+
+        section { class: "card flat",
+            h2 { "Months" }
+            p { class: "hint",
+                "A new cutoff starts the next month at 0 kWh. Open any month below to see the readings saved in it."
+            }
+            div { class: "months",
+                for period in periods {
+                    button {
+                        r#type: "button",
+                        key: "{period.start}",
+                        class: if period.start == selected.start { "month active" } else { "month" },
+                        onclick: {
+                            let start = period.start.to_string();
+                            move |_| {
+                                let mut ctx = ctx;
+                                ctx.report_on.set(Some(start.clone()));
+                            }
+                        },
+                        span { "{format_span(period.start, period.end)}" }
+                        span { class: "month-kwh",
+                            "{format_kwh(period.total_kwh)} kWh"
+                            if period.current { " · now" }
+                        }
+                    }
+                }
+            }
+        }
+
+        if rows.is_empty() {
+            p { class: "empty", "No readings saved in this month yet." }
+        }
+        for row in rows {
+            article { class: "entry", key: "{row.reading.id}",
+                div { class: "entry-top",
+                    p { class: "when",
+                        "{format_day(local_date(row.reading.recorded_at))} · {entered_label(local_date(row.reading.recorded_at), row.reading.saved_at)}"
+                    }
+                    button {
+                        class: "text",
+                        r#type: "button",
+                        onclick: {
+                            let id = row.reading.id;
+                            move |_| begin_edit(ctx, id)
+                        },
+                        "Correct"
+                    }
+                }
+                p { class: "meter", "{format_kwh(row.reading.meter_kwh)} kWh" }
+                p { class: if row.consumed_kwh < -0.000_1 { "delta down" } else { "delta" },
+                    "{signed_kwh(row.consumed_kwh)} kWh · {people_label(row.reading.people)}"
+                }
+                if let Some(days) = reading_span_days(
+                    row.previous_at,
+                    row.reading.recorded_at,
+                    &settings.baseline_on,
+                ) {
+                    if days > 1 {
+                        if let Some(average) = average_per_day(row.consumed_kwh, days) {
+                            p { class: "hint",
+                                "{format_kwh(average)} kWh / day across {days} days."
+                            }
                         }
                     }
                 }
